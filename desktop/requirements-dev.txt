@@ -1,0 +1,8 @@
+# Strumenti di sviluppo e prova (non servono al programma installato).
+# tools/make_demo_docs.py: generatore del set di documenti finti
+fpdf2>=2.8          # PDF con testo vero (font TTF, €)
+Pillow>=10.1        # scansioni e foto simulate, PDF solo immagine
+python-docx>=1.1    # il .docx di prova
+openpyxl>=3.1       # l'.xlsx di prova
+pypdf>=5.0          # verifica: riapre i PDF e ne estrae il testo
+pytest>=8                   # desktop/tests (python -m pytest desktop/tests)

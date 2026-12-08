@@ -1,0 +1,8 @@
+-r requirements-server.txt
+cx_Freeze==8.7.4
+pillow==13.0.0
+pyinstaller==6.22.3
+python-msilib==0.7.3
+sv_ttk==2.6.1
+pystray==0.19.5
+six==1.17.0

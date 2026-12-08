@@ -1,0 +1,15 @@
+# Librerie del server (fase 1, senza IA): servono al programma installato.
+# Tutte locali e senza binari da installare a parte; licenze permissive.
+pypdf==7.3.0                    # testo dei PDF digitali (BSD)
+pypdfium2==5.15.2               # disegno delle pagine per OCR e anteprime (Apache-2.0 / BSD)
+python-docx==1.2.0              # testo dei .docx (MIT)
+openpyxl==3.1.5                 # celle degli .xlsx (MIT)
+olefile==0.47                   # flussi dei .doc Word 97-2003 (BSD)
+# OCR di Windows (Windows.Media.Ocr, lingua it-IT) attraverso WinRT (MIT)
+winrt-runtime==4.2.1
+winrt-Windows.Foundation==4!10.0.28000.2957
+winrt-Windows.Foundation.Collections==4!10.0.28000.2957
+winrt-Windows.Globalization==4!10.0.28000.2957
+winrt-Windows.Graphics.Imaging==4!10.0.28000.2957
+winrt-Windows.Media.Ocr==4!10.0.28000.2957
+winrt-Windows.Storage.Streams==4!10.0.28000.2957

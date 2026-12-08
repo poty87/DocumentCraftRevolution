@@ -1,0 +1,33 @@
+# Documenti di lavoro personali (requisiti, piano, contesto, note): restano in locale, mai nel repo (D15)
+_claude/
+# L'app Android è un progetto a sé (DocumentCraftStar, D16)
+android/
+# Impostazioni locali e configurazioni di un PC (si generano con la configurazione guidata)
+settings.json
+settings.json.bak
+
+# Dati personali generati dalla cernita: restano in locale, mai nel repo
+inventario/
+report/
+registri/
+*.db
+*.sqlite
+*.csv
+*.xlsx
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+
+# Build dell'app desktop (desktop\build.ps1): cartelle di lavoro, pacchetti e log
+build/
+dist/
+payload/
+*.msi
+*.log
+
+# Sistema
+desktop.ini
+Thumbs.db
