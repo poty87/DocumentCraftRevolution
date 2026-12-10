@@ -87,7 +87,9 @@ TIPI = [
                (r"condizionatore|climatizzatore", "Garanzia condizionatore"), (r"\bcaldaia\b", "Garanzia caldaia"),
                (r"aspirapolvere", "Garanzia aspirapolvere"), (r"smartphone|telefono", "Garanzia telefono"),
                (r"notebook|computer|portatile", "Garanzia computer")]),
-    Tipo("scontrino", "Scontrino", "Scontrini", "tema", [(r"documento commerciale", 3), (r"\bscontrino\b", 2)],
+    Tipo("scontrino", "Scontrino", "Scontrini", "tema", [(r"documento commerciale", 3), (r"\bscontrino\b", 2),
+                                                        (r"(?:scontr)?ino fiscale", 2), (r"\bresto\b", 1),
+                                                        (r"\bcontant[ei]\b", 1)],
          tema="Garanzie e acquisti", area="famiglia"),
     Tipo("polizza", "Polizza", None, "incerto", [(r"\bpolizza\b", 4), (r"assicura", 1)], motivo="area_dubbia",
          nomi=[(r"\brc\b.*(?:famiglia|vita privata)|vita privata", "Polizza RC famiglia"),
@@ -162,6 +164,23 @@ def riconosci_tipo(testo, nome_file):
     return migliore, punti
 
 
+# T7: il nome della cartella d'origine come indizio del tipo, solo quando il testo non basta (un OCR rovinato)
+CARTELLA_TIPO = [(r"scontrin", "scontrino"), (r"garanzi", "garanzia"), (r"referti|esami del sangue", "referto"),
+                 (r"cedolin|buste? paga", "busta_paga"), (r"\bf24\b", "f24"), (r"polizz|assicuraz", "polizza"),
+                 (r"condomin", "condominio"), (r"estratt\w* conto", "estratto_conto"), (r"preventiv", "preventivo"),
+                 (r"ricevut", "ricevuta"), (r"fattur", "fattura")]
+
+
+def tipo_da_cartella(cartella):
+    """Il Tipo suggerito dal nome della cartella d'origine (prima la più vicina al file), o None."""
+    for nome in reversed((cartella or "").split("/")):
+        n = E.semplice(nome)
+        for pat, codice in CARTELLA_TIPO:
+            if re.search(pat, n):
+                return PER_CODICE[codice]
+    return None
+
+
 def nome_preciso(tipo, testo):
     t = testo.lower()
     for pat, nome in tipo.nomi:
@@ -186,12 +205,51 @@ ESCLUSE = re.compile(r"(nat[oa]\s+il|nascita|scadenza|scade|entro|\bdal\s*$|\bal
                      r"\brata\b|dalla data)", re.I)
 
 
+MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre",
+        "novembre", "dicembre"]
+_MESE = (r"(gen(?:naio)?|feb(?:braio)?|mar(?:zo)?|apr(?:ile)?|mag(?:gio)?|giu(?:gno)?|lug(?:lio)?|ago(?:sto)?|"
+         r"set(?:tembre)?|ott(?:obre)?|nov(?:embre)?|dic(?:embre)?)\.?")
+# T7: oltre a 12/03/2026 e 12.03.2026 anche 12-03-2026 (con uno spazio intorno ai separatori), 12 marzo 2026
+# (1° marzo, 12 MAR 2026) e 2026-03-12; le date con l'anno a due cifre (28-08-18, frequenti negli scontrini) solo se
+# nella riga non ce n'è una con l'anno intero
+DATE_4 = [(re.compile(r"(?<![\d/.\-])(\d{1,2}) ?[/.\-] ?(\d{1,2}) ?[/.\-] ?(\d{4})(?!\d)"), "gma"),
+          (re.compile(r"(?<!\d)(\d{1,2})[°º]?\s+" + _MESE + r"\s+(\d{4})(?!\d)", re.I), "g mese a"),
+          (re.compile(r"(?<![\d/.\-])(\d{4})[/\-](\d{1,2})[/\-](\d{1,2})(?![\d/\-])"), "amg")]
+DATA_2 = re.compile(r"(?<![\d/.\-])(\d{2})[/.\-](\d{2})[/.\-](\d{2})(?![\d/.\-])")
+
+
+def _mese(nome):
+    nome = nome.lower().rstrip(".")
+    return next((i + 1 for i, m in enumerate(MESI) if m.startswith(nome[:3])), 0)
+
+
+def date_in_riga(r):
+    """Le date di una riga di testo: [(inizio, 'AAAA-MM-GG')] in ordine."""
+    import datetime as dt
+    out = []
+    for rx, forma in DATE_4:
+        for m in rx.finditer(r):
+            if forma == "gma":
+                d = iso(*m.groups())
+            elif forma == "amg":
+                d = iso(m.group(3), m.group(2), m.group(1))
+            else:
+                d = iso(m.group(1), _mese(m.group(2)), m.group(3))
+            if d:
+                out.append((m.start(), d))
+    if not out:
+        for m in DATA_2.finditer(r):
+            aa = int(m.group(3))
+            d = iso(m.group(1), m.group(2), (2000 if aa <= dt.date.today().year % 100 + 1 else 1900) + aa)
+            if d:
+                out.append((m.start(), d))
+    return sorted(out)
+
+
 def date_con_contesto(righe):
     for i, r in enumerate(righe):
-        for m in re.finditer(DATA, r):
-            d = iso(*m.groups())
-            if d:
-                yield i, r[:m.start()], d
+        for inizio, d in date_in_riga(r):
+            yield i, r[:inizio], d
 
 
 def trova_data(righe, tipo, testo, nome_file):

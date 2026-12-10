@@ -240,7 +240,8 @@ class TurnoGPU:
                     raise GpuOccupata(f"memoria video insufficiente ({libera} MB liberi, ne servono "
                                       f"{self.memoria_necessaria})")
         except GpuOccupata:
-            self.lascia()
+            self.preso = 0.0
+            self._libera()             # il turno non è mai cominciato: niente durata nel registro
             raise
         self.ceduto = None
         self.preso = self.ultimo = self.ultimo_uso = self.f["ora"]()
@@ -267,16 +268,24 @@ class TurnoGPU:
             if u is not None and u >= GPU_OCCUPATA:
                 raise GpuOccupata(f"la GPU è usata da un altro programma ({u:.0f}%)")
 
+    def _libera(self):
+        """Lascia il mutex, se è nostro. True se lo era."""
+        h, self.mutex = self.mutex, None
+        if h is not None and os.name == "nt":
+            import ctypes
+            ctypes.windll.kernel32.ReleaseMutex(ctypes.c_void_p(h))
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(h))
+        return h is not None
+
     def lascia(self):
         self.richiesta.chiudi()
-        h, self.mutex = self.mutex, None
-        if h is not None:
-            self.tenuto += self.f["ora"]() - self.preso
-            if os.name == "nt":
-                import ctypes
-                ctypes.windll.kernel32.ReleaseMutex(ctypes.c_void_p(h))
-                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(h))
-            log(f"server: GPU turn released after {self.f['ora']() - self.preso:.0f}s")
+        preso, self.preso = self.preso, 0.0
+        if self._libera() and preso:
+            # la durata solo di un turno davvero cominciato (prima, con preso = 0, il registro diceva "dopo
+            # 1796826453s": i secondi dal 1970)
+            durata = self.f["ora"]() - preso
+            self.tenuto += durata
+            log(f"server: GPU turn released after {durata:.0f}s")
 
 
 # ---------------------------------------------------------------- utilità (da ia_worker.py di PCA)

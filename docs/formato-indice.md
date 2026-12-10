@@ -1,6 +1,7 @@
 # DCR — Formato dei dati condivisi (indice, scheda, richieste)
 
-Prima stesura 7/12/2026. È il **contratto** tra il server (PC con l'IA), il client desktop e l'app Android: chi
+Prima stesura 7/12/2026; **formato 2** del 9/12/2026 (T7, dopo la prima prova con documenti veri: vedi
+[§2.7](#27-formato-2-912-cosa-cambia-per-i-client)). È il **contratto** tra il server (PC con l'IA), il client desktop e l'app Android: chi
 scrive cosa, dove e in che formato. Lo schema eseguibile è [`desktop/src/schema.sql`](../desktop/src/schema.sql)
 (fa fede lui per nomi e tipi delle colonne); questo documento spiega come usarlo.
 Si basa sulle decisioni di progetto (codici D1–D15, R…, A…: note di lavoro non pubblicate) e copia dalla
@@ -197,7 +198,7 @@ scaricano quello di Famiglia e quello di Marco, e cercano in tutti e due (`ATTAC
 | Entità | `entita_id` + `entita` (nome copiato) — oppure `tema` (`Tasse`, `Salute`…) se il documento non ha entità; mai tutti e due |
 | Serie | `serie_id` + `serie` (nome della cartella, `Bollette luce`). L'etichetta completa da mostrare è `serie — entita` (`Bollette luce — Casa Lago`) |
 | Emittente | `emittente` (ragione sociale letta, `Elettra Energia S.p.A.`), `emittente_breve` (come nel nome del file, `Elettra Energia`) |
-| Date | `data_documento` (emissione: decide nome del file e anno della cartella, D4/D6), `data_incerta` (1 = non leggibile, si è usata la data di arrivo e il nome ha `(data?)` subito dopo la data, D12), `periodo_da`, `periodo_a`, `scadenza` |
+| Date | `data_documento` (emissione: decide nome del file e anno della cartella, D4/D6), `data_incerta` (1 = non letta nel testo; da dove viene la data lo dice `confidenze.data_da`, §2.7), `periodo_da`, `periodo_a`, `scadenza` |
 | Importi, numero, codici | `importo_cent`, `valuta`, `numero`; gli altri codici in `codici` |
 | Riassunto e parole chiave | `riassunto` (2 righe), `parole_chiave` (array JSON di 5–10 stringhe) |
 | Testo completo | `testi.testo` dei suoi file |
@@ -214,12 +215,21 @@ scaricano quello di Famiglia e quello di Marco, e cercano in tutti e due (`ATTAC
 
 | Stato | Dove sta il file principale | Area del documento |
 |---|---|---|
-| `archiviato` | `<area>/Archivio/<Entità o tema>/<Serie>/[<Anno>]/` | quella decisa |
+| `archiviato` | `<area>/Archivio/<Entità o tema>/[<Serie>/[<Anno>]/]` (senza serie direttamente nell'entità o nel tema, §2.7) | quella decisa |
 | `da_confermare` | `<mittente>/Da confermare/` | **sempre quella del mittente** (D3: nel dubbio resta privato) |
-| `eliminato` | nel cestino del NAS (`#recycle`) | invariata; la riga resta 30 giorni per poterla ripristinare, poi il server la toglie |
+| `eliminato` | nel cestino del NAS (`#recycle`) | invariata; la riga resta 30 giorni per poterla ripristinare, poi il server la toglie (con `elimina_definitivo` sparisce subito, §4.3) |
 
 I duplicati esatti **non sono documenti** (D7): sono righe di `arrivi` con `esito = 'duplicato'` e il file sta in
 `<mittente>/Duplicati/`.
+
+Dal formato 2 non sono documenti nemmeno (solo una riga di `arrivi`, senza scheda, testo né anteprima):
+
+- i file che DCR non sa leggere (formati non supportati, archivi zip, programmi, codice, file che non sono documenti):
+  `esito = 'altri_file'`, il file va in `<mittente>/Altri file/` con le sue sottocartelle d'origine (D17);
+- i file con codici, chiavi, seed, password o token (portafogli di criptovalute, chiavi private, codici di recupero,
+  licenze e seriali, appunti con una password): `esito = 'riservato'`, il file va in `<mittente>/Riservati/`, **mai** in
+  Famiglia, e il testo **non entra mai nell'indice** (che finisce sul telefono). `arrivi.messaggio` dice il motivo in
+  breve (`Riservato (frase di recupero): fuori dall'indice`), senza il segreto.
 
 Riferimenti fra aree: `entita_id`, `serie_id`, `proposte_documenti.doc_id`, `arrivi.doc_id`, `promemoria.doc_id` non
 hanno chiave esterna, perché l'oggetto può stare nell'indice di un'altra area (di regola Famiglia). Per questo accanto
@@ -228,8 +238,9 @@ ha l'entità e la serie della **sua** area; un documento in Da confermare non ha
 proposta).
 
 Nome del file (D6), calcolato dal server (tranne quando `file.nome_scelto = 1`, vedi `ripristina_nome_originale`): `AAAA-MM-GG <tipo> <emittente_breve> - <entita>.<estensione>`; senza entità
-niente ` - <entita>`; con `data_incerta = 1` la data è quella di arrivo, seguita da ` (data?)`
-(`2026-06-18 (data?) Referto … .pdf`, D12); un nome già
+niente ` - <entita>`; con `data_incerta = 1` la data è seguita da ` (data？)` se viene dai metadati del file o dalla data
+di arrivo, da ` (data file)` se è la data di ultima modifica del file (`2026-06-18 (data？) Referto … .pdf`, D12, §2.7);
+un nome già
 presente prende ` (2)`, ` (3)`…; caratteri vietati da Windows (`\ / : * ? " < > |`) tolti; le copie (D8) hanno
 ` (copia scansione)` o ` (copia foto)` prima dell'estensione. **In Da confermare e in Duplicati il file tiene il nome
 originale** (D6 rinomina solo gli archiviati; un nome già presente prende ` (2)`): lo rinomina il server quando lo
@@ -293,15 +304,15 @@ i loro indici. Le interrogazioni `MATCH` vanno sempre con parametri, mai incolla
 
 ### 2.6 Versione dello schema e migrazioni
 
-- `PRAGMA user_version` = `meta.formato` = versione dello schema (oggi **1**).
+- `PRAGMA user_version` = `meta.formato` = versione dello schema (oggi **2**, `leggibile_da` 1: §2.7).
 - `meta.leggibile_da` = la versione più vecchia di lettore che capisce il file.
 - **Modifica che aggiunge** (tabella nuova, colonna nuova con default, valore nuovo in un elenco): `formato` + 1,
   `leggibile_da` invariato. Le app vecchie continuano a funzionare, perché chiamano le colonne per nome (mai
   `SELECT *`), ignorano tabelle e colonne che non conoscono e tollerano valori nuovi.
 - **Modifica che rompe** (colonna tolta o rinominata, significato cambiato): `leggibile_da` = nuovo `formato`. Un'app
   con una versione più vecchia tiene la sua ultima copia e dice "aggiorna l'app per vedere i documenti nuovi".
-- Il server ha le migrazioni in `desktop/src/migrazioni/NNN.sql` (da `NNN-1` a `NNN`), le applica agli originali
-  all'avvio, in una transazione ciascuna, e poi pubblica una revisione **intera** (i delta non attraversano un cambio
+- Il server ha le migrazioni in `indice.MIGRAZIONI` (`desktop/src/indice.py`; la chiave `N` porta da `N-1` a `N`), le
+  applica agli originali all'avvio, in una transazione ciascuna, e poi pubblica una revisione **intera** (i delta non attraversano un cambio
   di schema). SQLite non cambia un `CHECK` con `ALTER TABLE`: in quel caso la migrazione ricrea la tabella (nuova
   tabella, copia, rinomina), poi ricrea trigger e viste e ricostruisce le FTS:
   `INSERT INTO fts_testo(fts_testo) VALUES('rebuild')` per il testo, e per la scheda
@@ -310,6 +321,22 @@ i loro indici. Le interrogazioni `MATCH` vanno sempre con parametri, mai incolla
 - I client che hanno bisogno di SQLite: versione **3.38 o successiva** con FTS5 e JSON. Python 3.13 sul PC ha
   SQLite 3.49.1 (provato). Sul telefono il SQLite di Android non garantisce FTS5: l'app usa il driver SQLite
   **incluso nell'app** (`androidx.sqlite:sqlite-bundled`), da verificare in fase 4.
+
+### 2.7 Formato 2 (9/12): cosa cambia per i client
+
+Solo aggiunte (`leggibile_da` resta 1): un'app che conosce il formato 1 continua a leggere gli indici, ma deve
+tollerare i valori nuovi (§0) e mostrarli bene appena può.
+
+| Cosa | Formato 2 |
+|---|---|
+| `arrivi.esito` | tre valori nuovi: `altri_file` (file in `<mittente>/Altri file/`), `riservato` (file in `<mittente>/Riservati/`, fuori dall'indice), `eliminato` (documento eliminato per sempre: `doc_id`, `doc_area`, `file_id`, `percorso` NULL). Stati per il telefono in §5.1 |
+| `documenti.confidenze.data_da` | da dove viene `data_documento`. Letta nel testo (`data_incerta = 0`): `ia` (data dell'IA, ricontrollata sul testo), `regole` (trovata dalle regole), `testo` (classificazione con le sole regole). Non letta: `metadati` (data di creazione del PDF/Office o di scatto della foto: nome con `(data？)`), `file` (data di ultima modifica del file: nome con `(data file)`), `arrivo` (nessuna data plausibile: nome con `(data？)`). Le ultime tre hanno `data_incerta = 1` |
+| Anno nel percorso | la cartella dell'anno (`…/Bollette luce/2026/`) solo per una serie periodica **e** una data letta nel testo; con `data_incerta = 1` il file sta nella cartella della serie |
+| Serie e cartelle (cambia D4) | una serie **nota** (quelle dei tipi fissi e i loro sinonimi: Manuali, Polizze, Garanzie…) ha subito la sua cartella. Una serie **nuova** no: il primo documento va direttamente nella cartella dell'entità o del tema, con `serie` NULL e il nome proposto in `confidenze.serie_proposta`; dal 2° documento con la stessa serie nello stesso posto la cartella nasce e il primo ci viene spostato (operazione `sposta`, `dettagli.serie_nata`). Non c'è più la cartella «Altri documenti»: un documento senza serie sta nell'entità o nel tema |
+| Nomi delle serie | il server riduce i sinonimi (Manuali tecnici, Libretti di istruzioni → Manuali) e riusa una serie che c'è già nel posto con lo stesso nome a meno di maiuscole, accenti, singolare/plurale. Un nome scelto dall'utente (`correggi_scheda` con `serie`, `riclassifica`) resta com'è |
+| Cartelle della persona | `<persona>/Altri file/` e `<persona>/Riservati/` accanto a `In arrivo`, `Archivio`, `Da confermare`, `Duplicati`; le crea e le riempie il server, l'utente le gestisce a mano |
+| Manifest | `"schema": 2` |
+| Azione nuova | `elimina_definitivo` (§4.3) |
 
 ---
 
@@ -434,14 +461,14 @@ vanno qui». Non c'è una tabella: il server le ricava dalle schede (con il tipo
 
 ### 4.1 Regola
 
-**Il server è l'unico che scrive gli indici, l'Archivio, Da confermare e Duplicati.** Telefono e client non aprono
+**Il server è l'unico che scrive gli indici, l'Archivio, Da confermare, Duplicati, Altri file e Riservati.** Telefono e client non aprono
 mai in scrittura un SQLite sul NAS e non spostano file nell'archivio. Scrivono solo:
 
 | Chi | Dove | Cosa |
 |---|---|---|
 | Telefono, client, utente a mano | `<persona>/In arrivo/` | i file nuovi (l'app di sincronizzazione, il drag&drop, Esplora risorse) |
 | Telefono e client di una persona | `_DCR/<persona>/richieste/` | file-richiesta JSON, solo nuovi, mai modificati dopo |
-| L'utente, a mano | `<persona>/Duplicati/` | svuotarla (D7) |
+| L'utente, a mano | `<persona>/Duplicati/`, `<persona>/Altri file/`, `<persona>/Riservati/` | svuotarle, spostare i file altrove (D7, D17) |
 
 Tutto il resto (`_DCR/<area>/…`, `Archivio`, `Da confermare`) lo scrive il server.
 
@@ -481,6 +508,7 @@ Nome: `<momento in millisecondi>-<primi 8 caratteri dell'uid>.json`, scritto com
 | `riclassifica` | `doc_ids` (fino a 500, anche di serie diverse), `destinazione`: `{"tema":"Salute"}` o `{"entita_id":…}`, `serie` (`"Fisioterapia"`; nuova se non c'è), `tipo` e `area` facoltativi | Porta i documenti scelti nella categoria (spostati e rinominati, `classificato_da = 'utente'`; quelli senza tipo restano in Da confermare con la scheda sistemata). Prima controlla tutti i documenti: se uno non va, non si muove niente. Le operazioni (`correggi`) hanno in `dettagli` lo stesso `gruppo` (l'uid della richiesta): `annulla_operazione` su una di esse riporta indietro tutto il gruppo. I documenti dello stesso emittente e tipo che arriveranno seguono la categoria nuova (§3.5). |
 | `sposta_area` | `doc_id`, `area` | Solo fra Famiglia e l'area di chi chiede. Da Famiglia alla propria area privata: **solo se chi chiede è `documenti.mittente`** (D13); se lo chiede l'altra persona l'azione è `rifiutata` con il messaggio "Solo chi ha mandato il documento può spostarlo nella sua area privata" (in `richieste.esiti`; il documento resta in Famiglia). Dalla propria area privata a Famiglia: il proprietario. Il documento passa all'indice dell'altra area con lo stesso id, insieme ai suoi promemoria. |
 | `elimina_documento` | `doc_id` | File nel cestino del NAS, `stato = 'eliminato'` per 30 giorni. |
+| `elimina_definitivo` | `doc_id` | **Formato 2, senza annullamento**: il client chiede una doppia conferma prima di mandarla. Vale in ogni stato (anche su un documento già eliminato). Il file (e i suoi duplicati in `Duplicati`) va nel `#recycle` del NAS e lì resta; dall'indice spariscono subito la scheda, i file, il testo, i codici, le anteprime, le proposte, i promemoria e le operazioni del documento, in tutte le aree; resta una sola operazione `elimina` con `dettagli` `{"definitivo": true}`, `annullabile = 0`. Le righe di `arrivi` passano a `esito = 'eliminato'`. Dopo la pubblicazione il server cancella **tutte** le revisioni pubblicate prima (§6.3), così il testo non resta in una copia vecchia sul NAS. |
 | `elimina_copia` | `file_id` | Solo `ruolo = 'copia'` (D8: "la copia si elimina con un tocco"). |
 | `ripristina_documento` | `doc_id` | Entro i 30 giorni, se il file è ancora nel cestino del NAS. |
 | `rinomina_entita` | `entita_id`, `nome` | §3.2 punto 6. |
@@ -540,7 +568,9 @@ nella sua lista degli inviati (con nome, byte, momento). Poi, a ogni aggiornamen
 1. cerca lo sha256 in `arrivi` del **suo** indice (la riga più recente):
    `archiviato` o `copia_aggiunta` → 🟢 (percorso in `arrivi.percorso`, scheda in `doc_id` nell'indice di `doc_area`);
    `da_confermare` → 🟡; `duplicato` → ⚪ (l'originale è `doc_id` in `doc_area`); `in_coda` o `errore` → 🔵
-   (con `errore` mostra `messaggio`: il server riproverà);
+   (con `errore` mostra `messaggio`: il server riproverà); dal formato 2 `altri_file` e `riservato` → 🔵 «al sicuro,
+   fuori dall'archivio» (il file è sul NAS in `arrivi.percorso`, ma non ha scheda: con `riservato` l'app non mostra
+   altro che il nome), `eliminato` → ⚫;
 2. altrimenti lo cerca in `file.sha256` degli indici di Famiglia e suo: documento `archiviato` → 🟢,
    `da_confermare` → 🟡, `eliminato` → ⚫ (il file era arrivato per un'altra strada);
 3. altrimenti guarda `<persona>/In arrivo/` sul NAS (sottocartelle comprese) cercando un file con **lo stesso nome e la
@@ -577,7 +607,7 @@ telefono `filesDir/indici/<area>/indice.sqlite`; client desktop
   "formato": 1,
   "area": "Famiglia",
   "revisione": 42,
-  "schema": 1,
+  "schema": 2,
   "leggibile_da": 1,
   "file": "indice-000042.sqlite",
   "byte": 258048,
@@ -606,7 +636,10 @@ dentro il file). `documenti` conta i documenti non eliminati.
 5. Riscrive `indice.json` in modo atomico (`.indice.json.tmp` → `indice.json`). Se Windows rifiuta la
    sostituzione perché un client lo sta leggendo, riprova dopo qualche secondo.
 6. Cancella le revisioni più vecchie delle **ultime 3** e pubblicate da più di **15 minuti** (tutte e due le
-   condizioni), e i delta oltre gli ultimi 30.
+   condizioni), e i delta oltre gli ultimi 30. Dopo un `elimina_definitivo` cancella subito **tutte** le revisioni
+   tranne quella appena pubblicata (un client che stava scaricando una revisione vecchia rilegge il manifest). Prima
+   della pubblicazione l'originale sul PC è già pulito: `PRAGMA secure_delete`, FTS compattate (`optimize`) e WAL
+   svuotato. Sul NAS un file cancellato via SMB passa dal `#recycle` (D11); le istantanee del NAS non si toccano.
 7. Aggiorna `stato.json`.
 
 ### 6.4 I delta (aggiornamenti incrementali, facoltativi)

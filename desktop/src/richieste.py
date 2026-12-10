@@ -16,6 +16,7 @@ import json
 import os
 import time
 
+import archivista
 import entita as E
 import imparate
 import indice
@@ -45,6 +46,7 @@ class Richieste:
         self.arch = archivista
         self.avanzamento = os.path.join(indici.stato, "richiesta.json")
         self.da_chiudere = []          # file applicati, da spostare in fatte/ dopo la pubblicazione
+        self.purga = set()             # aree le cui revisioni vecchie vanno cancellate dopo la pubblicazione
 
     # ------------------------------------------------------------ cartelle
 
@@ -178,6 +180,7 @@ class Richieste:
             "rinomina_entita": self.rinomina_entita, "ripristina_nome_originale": self.ripristina_nome_originale,
             "annulla_operazione": self.annulla_operazione, "promemoria_salva": self.promemoria_salva,
             "promemoria_elimina": self.promemoria_elimina, "riclassifica": self.riclassifica,
+            "elimina_definitivo": self.elimina_definitivo,
         }.get(nome)
         if nome in ("pratica_crea", "pratica_unisci", "pratica_estrai"):
             raise Rifiuto("Non ancora disponibile")
@@ -237,11 +240,12 @@ class Richieste:
     def _completa(doc):
         return bool(doc.get("tipo") and (doc.get("entita_id") or doc.get("tema")))
 
-    def _archivia(self, persona, area_da, doc_id, area_a, campi, uid, genere_op, dettagli=None):
+    def _archivia(self, persona, area_da, doc_id, area_a, campi, uid, genere_op, dettagli=None,
+                  serie_esplicita=False):
         piano = Piano(f"richiesta {uid}: {genere_op} {doc_id}")
         quando = adesso()
         self.arch.piano_documento(piano, area_da, doc_id, area_a, campi, "archiviato", persona, quando, uid,
-                                  genere_op, dettagli)
+                                  genere_op, dettagli, serie_esplicita=serie_esplicita)
         self._proposte_superate(piano, persona, doc_id, quando, uid)
         indice.esegui(self.indici, self.radice, piano)
 
@@ -391,7 +395,8 @@ class Richieste:
                     campi["classificato_da"] = "utente"     # dove va l'ha deciso l'utente: insegna (imparate.py)
                     decisi.append(doc_id)
                 self._archivia(persona, area_d, doc_id, area_a, campi, uid, "proposta",
-                               {"proposta_id": prop["id"]})
+                               {"proposta_id": prop["id"]},
+                               serie_esplicita="serie" in (modifiche.get("campi") or {}))
                 archiviati += 1
             else:
                 rimasti += 1
@@ -438,7 +443,7 @@ class Richieste:
                                 (nas.COMUNE if area == persona and prova.get("entita_id") is None and
                                  self._tema_di_famiglia(prova.get("tema")) else area))
             self.arch.piano_documento(piano, area, doc["id"], area_a, campi, "archiviato", persona, quando, uid,
-                                      "correggi")
+                                      "correggi", serie_esplicita="serie" in campi)
         else:
             self.arch.piano_documento(piano, area, doc["id"], area, campi, "da_confermare", persona, quando, uid,
                                       "correggi")
@@ -500,7 +505,7 @@ class Richieste:
             raise Rifiuto("Manca la destinazione: un tema o un'entità")
         if a.get("serie") is not None:
             serie = str(a["serie"]).strip()
-            base["serie"] = nas.pulisci_nome(serie) if serie else None    # "": la cartella «Altri documenti»
+            base["serie"] = nas.pulisci_nome(serie) if serie else None    # "": nessuna serie, direttamente nel tema
         if str(a.get("tipo") or "").strip():
             base["tipo"] = nas.pulisci_nome(str(a["tipo"]).strip())
         area_chiesta = a.get("area")
@@ -526,7 +531,7 @@ class Richieste:
                 area_a = area_e or area_chiesta or (area if doc["stato"] == "archiviato" else (
                     nas.COMUNE if self._tema_di_famiglia(prova.get("tema")) else area))
                 self.arch.piano_documento(piano, area, doc["id"], area_a, campi, "archiviato", persona, quando, uid,
-                                          "correggi", dettagli)
+                                          "correggi", dettagli, serie_esplicita="serie" in base)
                 spostati.append(doc["id"])
             else:      # senza tipo resta in Da confermare, con la scheda già sistemata
                 self.arch.piano_documento(piano, area, doc["id"], area, campi, "da_confermare", persona, quando, uid,
@@ -656,6 +661,61 @@ class Richieste:
                                             {"insieme_a": mosse[0][0]}, uid, quando, 1, fid, da, a_))
         self._proposte_superate(piano, persona, doc["id"], quando, uid)
         indice.esegui(self.indici, self.radice, piano)
+
+    def elimina_definitivo(self, persona, a, uid):
+        """Elimina per sempre (decisione del 9/12): il file (e i suoi duplicati in Duplicati) va nel `#recycle` del
+        NAS e lì resta; dall'indice spariscono subito scheda, testo, codici, anteprime, proposte, promemoria e la
+        storia delle operazioni del documento, in tutte le aree. In `arrivi` resta solo la riga con esito
+        `eliminato`. Le revisioni pubblicate prima vengono cancellate dopo la prossima pubblicazione (`purga`).
+        Non si annulla: la doppia conferma la chiede il client."""
+        area, doc = self._documento(persona, a.get("doc_id"))
+        self._puo_gestire(persona, area)
+        doc_id, quando = doc["id"], adesso()
+        piano = Piano(f"richiesta {uid}: elimina per sempre {doc_id}")
+        files = [dict(f) for f in self.indici.tutti(area, "SELECT id, percorso, anteprima FROM file WHERE doc_id = ?",
+                                                    (doc_id,))]
+        nel_cestino = f"{nas.CESTINO}/"
+        for f in files:
+            if not f["percorso"].startswith(nel_cestino) and os.path.exists(nas.assoluto(self.radice, f["percorso"])):
+                piano.sposta(f["percorso"], self._nel_cestino(f["percorso"]))
+        fids = [f["id"] for f in files]
+        segni = ",".join("?" * len(fids)) or "NULL"
+        for ar in nas.AREE:
+            piano.sql(ar, "DELETE FROM proposte WHERE id IN (SELECT proposta_id FROM proposte_documenti WHERE "
+                          "doc_id = ?)", [doc_id])
+        for p in nas.PERSONE:
+            for r in self.indici.tutti(p, "SELECT percorso FROM arrivi WHERE esito = 'duplicato' AND doc_id = ? AND "
+                                          "percorso IS NOT NULL", (doc_id,)):
+                if os.path.exists(nas.assoluto(self.radice, r["percorso"])):
+                    piano.sposta(r["percorso"], self._nel_cestino(r["percorso"]))
+            piano.sql(p, upd("arrivi", {"esito": "eliminato", "doc_id": None, "doc_area": None, "file_id": None,
+                                        "percorso": None, "messaggio": "Eliminato definitivamente",
+                                        "aggiornato_il": quando},
+                             f"doc_id = ? OR file_id IN ({segni})", [doc_id, *fids]))
+        for ar in nas.AREE:
+            piano.sql(ar, "DELETE FROM promemoria WHERE doc_id = ?", [doc_id])
+            piano.sql(ar, "UPDATE indizi SET fonte_doc_id = NULL WHERE fonte_doc_id = ?", [doc_id])
+            piano.sql(ar, "UPDATE operazioni SET annullata_da = NULL WHERE annullata_da IN (SELECT id FROM operazioni "
+                          "WHERE doc_id = ?)", [doc_id])
+            piano.sql(ar, "DELETE FROM operazioni WHERE doc_id = ?", [doc_id])
+        piano.sql(area, "DELETE FROM documenti WHERE id = ?", [doc_id])    # file, testi, codici: a cascata
+        if doc.get("serie_id"):
+            piano.sql(area, *archivista.serie_vuota(doc["serie_id"]))
+        piano.sql(area, *self._registra(area, persona, "elimina", doc_id, {"definitivo": True}, uid, quando, 0))
+        prima = {ar: self.indici.con[ar].total_changes for ar in nas.AREE}
+        indice.esegui(self.indici, self.radice, piano)
+        toccate = [ar for ar in nas.AREE if self.indici.con[ar].total_changes != prima[ar]]
+        for f in files:
+            if f["anteprima"]:
+                for mini in (False, True):
+                    try:
+                        os.remove(self.arch.abs(archivista.anteprima_rel(area, f["id"], mini)))
+                    except OSError:
+                        pass
+        for ar in toccate:
+            self.indici.dimentica(ar)
+        self.purga.update(toccate)
+        log(f"requests: document {doc_id} deleted for good by {persona}")
 
     def _ripristina(self, persona, area, doc, uid, quando, genere_op="ripristina"):
         """Riporta i file di un documento eliminato dal cestino al loro posto (o con un nome libero)."""

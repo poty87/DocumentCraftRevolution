@@ -37,8 +37,8 @@ def test_organizza_predefinito(motore, radice):
     assert p["genere"] == "nuova_entita" and json.loads(p["dati"])["nome"] == "Casa B"   # dal nome della cartella
     cod = motore.indici.uno("Marco", "SELECT valore FROM codici WHERE doc_id = ? AND genere = 'cartella'", (d["id"],))
     assert cod["valore"] == "scatola/Casa B"
-    a, _ = doc_di(motore, "Marco", "vecchi.zip")
-    assert a["percorso"] == "Marco/Da confermare/vecchi.zip"
+    a = motore.indici.uno("Marco", "SELECT * FROM arrivi WHERE nome_originale = 'vecchi.zip'")
+    assert (a["esito"], a["percorso"]) == ("altri_file", "Marco/Altri file/scatola/vecchi.zip")   # D17
     assert not motore.indici.tutti("Marco", "SELECT 1 FROM pratiche")
     assert not os.path.exists(radice / "Marco" / "In arrivo" / "scatola")
 

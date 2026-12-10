@@ -633,13 +633,12 @@ class Registro:
 SERIE_PERIODICHE = {"Bollette luce", "Bollette gas", "F24", "Buste paga", "Estratti conto", "Referti", "Condominio"}
 DATA_ARRIVO = "{data_arrivo}"      # segnaposto: senza data leggibile il nome usa la data in cui il server lo vede
 DATA_INCERTA = "(data\uff1f)"      # "?" non è ammesso da Windows: punto di domanda a larghezza piena (decisione 8/12)
-ALTRI = "Altri documenti"          # la cartella dei documenti senza serie (desktop/src/nomi.py)
 
 
 def _archivio(v, etichetta=None):
     """Cartella e nome nell'archivio secondo D4 e D6 (senza il ' (2)', aggiunto dopo)."""
     cima = v["entita"] or v["tema"]
-    cartella = [v["area"], "Archivio", cima, v["serie"] or ALTRI]
+    cartella = [v["area"], "Archivio", cima] + ([v["serie"]] if v["serie"] else [])   # T7: senza serie nel tema
     if v["serie"] in SERIE_PERIODICHE and v["data_documento"]:
         cartella.append(v["data_documento"][:4])
     data = v["data_documento"] or DATA_ARRIVO + " " + DATA_INCERTA

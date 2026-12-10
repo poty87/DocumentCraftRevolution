@@ -20,6 +20,8 @@ COMUNE = "Famiglia"
 PERSONE = ()
 AREE = (COMUNE,)
 IN_ARRIVO, ARCHIVIO, DA_CONFERMARE, DUPLICATI = "In arrivo", "Archivio", "Da confermare", "Duplicati"
+# fuori dall'indice (T7): i file che DCR non sa gestire (D17) e quelli con codici, chiavi e password
+ALTRI_FILE, RISERVATI_DIR = "Altri file", "Riservati"
 # nella cartella trascinata in In arrivo: come la vuole l'utente (organizza / mantieni / pratica, formato-indice §1.6)
 MARCA_CARTELLA = ".dcr-cartella.json"
 SERVIZIO = "_DCR"
@@ -31,6 +33,7 @@ VIETATI = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 
 RISERVATI = {IN_ARRIVO.lower(), ARCHIVIO.lower(), DA_CONFERMARE.lower(), DUPLICATI.lower(), SERVIZIO.lower(),
+             ALTRI_FILE.lower(), RISERVATI_DIR.lower(),
              "impostazioni", "server"} | SKIP_DIRS
 
 

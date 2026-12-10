@@ -9,6 +9,9 @@ Per ogni file (in ordine di arrivo):
 4. quasi-duplicato (D8: stesso tipo e stesso numero, oppure stessa data, importo ed entità)? Il file diventa la copia
    del documento che c'è già (o il principale, se è il PDF digitale e l'altro una scansione);
 5. altrimenti un documento nuovo: archiviato (nome D6, cartella D4) o in `Da confermare` del mittente con la proposta.
+Fuori dall'indice (T7), dopo il passo 2: i file con codici, chiavi e password vanno nei `Riservati` del mittente
+(segreti.py) e quelli che DCR non sa gestire (zip, formati sconosciuti) nei suoi `Altri file` (D17); di loro resta solo
+la riga in `arrivi`, perché il telefono sappia che sono al sicuro.
 Tutto quello che cambia NAS e indici di un file è un solo piano (indice.Piano): o fatto tutto, o ripreso da capo.
 """
 
@@ -23,6 +26,8 @@ import imparate
 import indice
 import nas
 import nomi
+import segreti
+import serie as S
 from appdata import log
 from classificatore import MOTIVI, Codice, DatiDocumento
 from indice import Piano, adesso, come_json, ins, upd
@@ -30,6 +35,14 @@ from indice import Piano, adesso, come_json, ins, upd
 
 def oggi():
     return dt.date.today().isoformat()
+
+
+def serie_vuota(serie_id):
+    """L'istruzione che toglie una serie rimasta senza documenti (10/12: dopo uno spostamento, la cartella sparisce e
+    la serie non deve restare nel registro, es. un tema scritto male e poi corretto). Un documento eliminato ma ancora
+    nel cestino tiene la sua serie, per il ripristino."""
+    return ("DELETE FROM serie WHERE id = ? AND NOT EXISTS (SELECT 1 FROM documenti WHERE serie_id = ?)",
+            [serie_id, serie_id])
 
 
 def anteprima_rel(area, file_id, mini=False):
@@ -82,18 +95,23 @@ class Archivista:
     def destinazione(self, doc, area, entita_nome, tema, estensione, etichetta=None):
         """(cartella, nome) di un file di `doc` (dizionario con le colonne di documenti) archiviato in `area`."""
         cart = nomi.cartella(area, entita_nome or tema, doc.get("serie"), periodica(doc.get("serie")),
-                             doc.get("data_documento"))
+                             doc.get("data_documento"), doc.get("data_incerta"))
         nome = nomi.nome_file(doc.get("data_documento"), doc.get("data_incerta"), doc.get("tipo"),
-                              doc.get("emittente_breve"), entita_nome, estensione, etichetta)
+                              doc.get("emittente_breve"), entita_nome, estensione, etichetta, nomi.data_da(doc))
         return cart, nome
 
     def serie_per(self, piano, area, entita_id, tema, nome, tipo, emittente, quando):
-        """id della serie (la crea se manca, con il fornitore visto)."""
+        """id della serie (la crea se manca, con il fornitore visto). Una serie creata in questo piano si riusa: due
+        documenti dello stesso piano (la serie che nasce dal 2° documento, T7) hanno la stessa riga."""
         if not nome:
             return None
+        nuove = piano.__dict__.setdefault("serie_nuove", {})
+        k = (area, entita_id or 0, tema or "" if not entita_id else "", nome.lower())
+        if k in nuove:
+            return nuove[k]
         r = self.indici.uno(area, "SELECT id, fornitori FROM serie WHERE area = ? AND IFNULL(entita_id, 0) = ? "
                                   "AND IFNULL(tema, '') = ? AND nome = ? COLLATE NOCASE",
-                            (area, entita_id or 0, tema or "", nome))
+                            (area, entita_id or 0, tema or "" if not entita_id else "", nome))
         if r:
             fornitori = json.loads(r["fornitori"])
             if emittente and emittente not in fornitori:
@@ -104,7 +122,55 @@ class Archivista:
                         "creata_il) VALUES (?,?,?,?,?,?,?,?,?)",
                   [sid, area, entita_id, tema if not entita_id else None, nome, tipo, 1 if periodica(nome) else 0,
                    come_json([emittente] if emittente else []), quando])
+        nuove[k] = sid
         return sid
+
+    # ------------------------------------------------------------ serie (T7: sinonimi, riuso, documenti isolati)
+
+    def serie_del_posto(self, area, entita_id, tema):
+        """I nomi delle serie con almeno un documento archiviato nel posto (entità, o tema) di `area`."""
+        return [r[0] for r in self.indici.tutti(
+            area, "SELECT DISTINCT d.serie FROM documenti d WHERE d.area = ? AND d.stato = 'archiviato' AND "
+                  "d.serie IS NOT NULL AND IFNULL(d.entita_id, 0) = ? AND IFNULL(d.tema, '') = ? ORDER BY d.serie",
+            (area, entita_id or 0, "" if entita_id else (tema or "")))]
+
+    def _isolati(self, area, entita_id, tema, nome, escludi=None):
+        """I documenti archiviati senza serie nel posto, la cui serie proposta è la stessa di `nome`."""
+        out = []
+        for r in self.indici.tutti(
+                area, "SELECT id, json_extract(confidenze, '$.serie_proposta') AS sp FROM documenti WHERE area = ? "
+                      "AND stato = 'archiviato' AND serie IS NULL AND IFNULL(entita_id, 0) = ? AND IFNULL(tema, '') = ? "
+                      "AND json_extract(confidenze, '$.serie_proposta') IS NOT NULL",
+                (area, entita_id or 0, "" if entita_id else (tema or ""))):
+            if r["id"] != escludi and S.stessa(r["sp"], nome):
+                out.append(r["id"])
+        return out
+
+    def serie_prevista(self, area, entita_id, tema, proposta):
+        """La serie che avrebbe un documento archiviato ora nel posto (come serie_finale, senza spostare niente)."""
+        if not proposta or not S.compatibile(proposta, entita_id, tema):
+            return None
+        nome, nota = S.scegli(proposta, self.serie_del_posto(area, entita_id, tema))
+        return nome if nota or self._isolati(area, entita_id, tema, nome) else None
+
+    def serie_finale(self, piano, area, entita_id, tema, proposta, quando, escludi=None):
+        """(serie, serie_proposta) per un documento che si archivia nel posto: la serie dopo sinonimi e riuso; None se
+        il documento è il primo di una serie nuova (resta nella cartella dell'entità o del tema e serie_proposta
+        ricorda il nome). Se nel posto c'è già un documento isolato della stessa serie, la serie nasce e quel
+        documento ci viene spostato nello stesso piano."""
+        if not proposta:
+            return None, None
+        nome, nota = S.scegli(proposta, self.serie_del_posto(area, entita_id, tema))
+        if nota:
+            return nome, None
+        isolati = self._isolati(area, entita_id, tema, nome, escludi)
+        if not isolati:
+            return None, nome
+        for did in isolati:
+            self.piano_documento(piano, area, did, area, {"serie": nome}, "archiviato", "server", quando,
+                                 genere_op="sposta", dettagli={"serie_nata": nome}, serie_esplicita=True)
+        log(f"server: series '{nome}' created ({len(isolati)} document(s) moved into it)")
+        return nome, None
 
     # ------------------------------------------------------------ un file
 
@@ -162,6 +228,13 @@ class Archivista:
         estratto = estrazione.estrai(path)
         est = os.path.splitext(nome)[1].lower().lstrip(".")
         modo, dove = self.modo_cartella(mittente, pratica)
+        perche = segreti.motivo(nome, estratto.testo, est)
+        if perche:      # codici, chiavi, password: mai nell'indice (che finisce sul telefono), in ogni modo di cartella
+            return self._fuori_indice(piano, rel, nome, mittente, arrivo_id, quando, nas.RISERVATI_DIR, "riservato",
+                                      f"Riservato ({perche}): fuori dall'indice")
+        if estratto.motivo and modo != "mantieni":   # D17; in una cartella da mantenere il file resta con lei
+            return self._fuori_indice(piano, rel, nome, mittente, arrivo_id, quando, nas.ALTRI_FILE, "altri_file",
+                                      MOTIVI.get(estratto.motivo, estratto.motivo))
         if modo == "organizza":
             pratica = None          # niente pratica: la cartella resta solo come parola e indizio
         dati = DatiDocumento(testo=estratto.testo, nome_originale=nome, estensione=est, mittente=mittente,
@@ -180,7 +253,18 @@ class Archivista:
             scheda.codici.append(Codice("cartella", dati.cartella, dati.cartella.lower(), "debole", "origine"))
         data_doc, data_incerta = scheda.data_documento, 0
         if not data_doc:
-            data_doc, data_incerta = oggi(), 1
+            # T7: senza una data nel testo, quella dei metadati, poi quella del file, poi quella di arrivo
+            mtime = dt.date.fromtimestamp(st.st_mtime)
+            if estratto.data_metadati:
+                data_doc, data_da = estratto.data_metadati, "metadati"
+            elif dt.date(1980, 1, 1) <= mtime <= dt.date.today():
+                data_doc, data_da = mtime.isoformat(), "file"
+            else:
+                data_doc, data_da = oggi(), "arrivo"
+            data_incerta = 1
+            scheda.confidenze["data_da"] = data_da
+        elif scheda.confidenze.get("data_da") not in ("ia", "regole"):
+            scheda.confidenze["data_da"] = "testo"
         file_id = self.indici.nuovo_id()
         riga_file = {
             "id": file_id, "doc_id": None, "ruolo": "principale", "percorso": None, "nome_originale": nome,
@@ -200,6 +284,20 @@ class Archivista:
             esito = self._nuovo_documento(piano, scheda, riga_file, estratto, data_doc, data_incerta, rel, arrivo_id,
                                           mittente, pratica, quando, tenuta)
         indice.esegui(self.indici, self.radice, piano)
+        return esito
+
+    def _fuori_indice(self, piano, rel, nome, mittente, arrivo_id, quando, cartella, esito, messaggio):
+        """Il file va in `<mittente>/<cartella>` (con le sottocartelle con cui è arrivato, per riconoscerlo) e non entra
+        nell'indice: niente scheda, testo né anteprima, solo l'esito in `arrivi`."""
+        sotto = sottocartella(rel)
+        cart = f"{mittente}/{cartella}" + (f"/{sotto}" if sotto else "")
+        dest = f"{cart}/{self.libero(cart, nome)}"
+        piano.sposta(rel, dest)
+        piano.sql(mittente, upd("arrivi", {"esito": esito, "doc_id": None, "doc_area": None, "file_id": None,
+                                           "percorso": dest, "messaggio": messaggio, "aggiornato_il": quando},
+                                "id = ?", [arrivo_id]))
+        indice.esegui(self.indici, self.radice, piano)
+        log(f"server: {rel} -> {dest} ({esito})")
         return esito
 
     def modo_cartella(self, mittente, pratica):
@@ -353,6 +451,14 @@ class Archivista:
         riga_file["doc_id"] = doc_id
         archivia = s.esito == "archivia"
         area = s.area if archivia else mittente
+        if archivia and not tenuta:
+            # T7: la serie giusta per il posto (sinonimi, riuso, documento isolato nella cartella del tema)
+            ent, tema = s.entita_id, (None if s.entita else s.tema)
+            if not S.compatibile(s.serie, ent, tema):
+                s.serie = None
+            s.serie, proposta = self.serie_finale(piano, area, ent, tema, s.serie, quando)
+            if proposta:
+                s.confidenze["serie_proposta"] = proposta
         doc = {
             "id": doc_id, "area": area, "stato": "archiviato" if archivia else "da_confermare", "mittente": mittente,
             "tipo": s.tipo, "entita_id": s.entita_id if archivia else None, "entita": s.entita if archivia else None,
@@ -375,7 +481,9 @@ class Archivista:
                 riga_file["nome_scelto"] = 1
             else:
                 cart, nome = self.destinazione(doc, area, s.entita, s.tema, riga_file["estensione"])
-            dest = f"{cart}/{self.libero(cart, nome)}"
+            occupati = piano.__dict__.setdefault("occupati", {}).setdefault(cart.lower(), set())
+            dest = f"{cart}/{self.libero(cart, nome, occupati)}"
+            occupati.add(dest.rsplit("/", 1)[1].lower())
             riga_file["archiviato_il"] = quando
             genere_op, esito = "archivia", "archiviato"
         else:
@@ -471,9 +579,15 @@ class Archivista:
                      if doc.get(k)}
             dati = {"campi": campi, "percorso": None}
             if doc.get("tipo") and doc.get("tema"):
-                # proposta completa (fase 2, IA): dove finirebbe confermandola così com'è
+                # proposta completa (fase 2, IA): dove finirebbe confermandola così com'è (T7: con la serie dopo
+                # sinonimi e riuso; se sarebbe la prima della sua serie, nella cartella del tema)
                 area_p = s.area if s.area in self.aree_visibili(mittente) else mittente
-                cart, nome = self.destinazione(doc, area_p, None, doc["tema"], riga_file["estensione"])
+                prevista = doc.get("serie")
+                if prevista:
+                    prevista = self.serie_prevista(area_p, None, doc["tema"], prevista)
+                    campi["serie"] = S.scegli(doc["serie"], self.serie_del_posto(area_p, None, doc["tema"]))[0]
+                cart, nome = self.destinazione({**doc, "serie": prevista}, area_p, None, doc["tema"],
+                                               riga_file["estensione"])
                 dati["area"], dati["percorso"] = area_p, f"{cart}/{nome}"
             domanda = {"illeggibile": "Non riesco a leggere questo documento: cos'è?",
                        "pratica": f"Cartella «{pratica}»: dove la archivio?",
@@ -547,8 +661,38 @@ class Archivista:
 
     # ------------------------------------------------------------ spostare un documento già nell'indice
 
+    def _serie_nel_posto(self, piano, prima, doc, campi, quando):
+        """T7 (#5 della prova): quando un documento arriva in Archivio o cambia entità o tema, la sua serie deve
+        stare nel posto nuovo. Una serie che non c'entra (Carte d'identità sotto una casa, Bollette luce sotto un tema)
+        lascia il posto a quella del tipo, se va bene lì, o a nessuna; poi sinonimi, riuso e documenti isolati."""
+        ent, tema = doc.get("entita_id"), (None if doc.get("entita_id") else doc.get("tema"))
+        # il posto si confronta per nome: cambiando area un'entità può diventare il tema con lo stesso nome
+        posto_prima = (prima.get("entita") or prima.get("tema") or "").lower()
+        posto = (doc.get("entita") or doc.get("tema") or "").lower()
+        cambiato = prima.get("stato") != "archiviato" or posto_prima != posto or "serie" in campi or "tipo" in campi
+        if not cambiato:
+            return
+        cand = doc.get("serie")
+        t = S.tipo_per_nome(doc.get("tipo"))
+        serie_tipo = t.serie if t and t.serie and S.compatibile(t.serie, ent, tema) else None
+        if not S.compatibile(cand, ent, tema) or (not cand and "serie" not in campi):
+            cand = serie_tipo
+        try:
+            conf = json.loads(doc.get("confidenze") or "{}")
+        except (TypeError, ValueError):
+            conf = {}
+        if not cand and "serie" not in campi:     # un documento isolato che cambia posto porta con sé la sua proposta
+            cand = conf.get("serie_proposta")
+        nome, proposta = self.serie_finale(piano, doc["area"], ent, tema, cand, quando, escludi=doc["id"])
+        doc["serie"] = nome
+        if proposta:
+            conf["serie_proposta"] = proposta
+        else:
+            conf.pop("serie_proposta", None)
+        doc["confidenze"] = come_json(conf)
+
     def piano_documento(self, piano, area_da, doc_id, area_a, campi, stato, chi, quando, uid=None,
-                        genere_op="sposta", dettagli=None):
+                        genere_op="sposta", dettagli=None, serie_esplicita=None):
         """Prepara nel `piano` il passaggio di un documento a un nuovo stato/area/scheda: applica `campi` alla scheda,
         calcola dove vanno tutti i suoi file (Archivio con il nome D6, o Da confermare con il nome originale), li
         sposta, porta le righe nell'indice di `area_a` con lo stesso id (se cambia area), aggiorna `arrivi` e scrive
@@ -587,12 +731,16 @@ class Archivista:
             doc["archiviato_il"] = doc.get("archiviato_il") or quando
             if doc.get("entita"):
                 doc["tema"] = None
+            if serie_esplicita is None:     # la serie l'ha scritta l'utente (o si torna indietro): si rispetta
+                serie_esplicita = genere_op == "annulla"
+            if not serie_esplicita and not tenuta:
+                self._serie_nel_posto(piano, prima, doc, campi, quando)
             doc["serie_id"] = self.serie_per(piano, area_a, doc.get("entita_id"), doc.get("tema"), doc.get("serie"),
                                              doc.get("tipo"), doc.get("emittente_breve"), quando)
         elif stato == "da_confermare":
             doc["archiviato_il"], doc["entita_id"], doc["entita"] = None, None, None
         princ = next((f for f in files if f["ruolo"] == "principale"), files[0] if files else None)
-        riservati = {}
+        riservati = piano.__dict__.setdefault("occupati", {})   # nomi presi da altri documenti dello stesso piano
         mosse = []
         for f in sorted(files, key=lambda f: f["ruolo"] != "principale"):
             if stato == "eliminato":
@@ -653,6 +801,8 @@ class Archivista:
                 piano.sql(area_a, *ins("promemoria", p))
             piano.sql(area_da, "DELETE FROM promemoria WHERE doc_id = ?", [doc_id])
             piano.sql(area_da, "DELETE FROM documenti WHERE id = ?", [doc_id])
+        if prima.get("serie_id") and (area_a != area_da or prima["serie_id"] != doc.get("serie_id")):
+            piano.sql(area_da, *serie_vuota(prima["serie_id"]))
         for persona in nas.PERSONE:
             for f in files:
                 esito = ("archiviato" if f["ruolo"] == "principale" else "copia_aggiunta") if stato == "archiviato" \

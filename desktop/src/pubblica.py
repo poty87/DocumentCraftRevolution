@@ -3,7 +3,8 @@
 Per ogni area cambiata: revisione + 1 nell'originale, copia compatta e coerente con `VACUUM INTO` in un file locale,
 copia su `_DCR/<area>/.indice-NNNNNN.sqlite.tmp` e rinomina in `indice-NNNNNN.sqlite` (mai riscritto), poi il
 manifest `indice.json` in modo atomico, poi la pulizia delle revisioni vecchie (si tengono le ultime 3 e comunque
-quelle pubblicate da meno di 15 minuti). I delta (§6.4) sono facoltativi: questa versione pubblica sempre l'indice
+quelle pubblicate da meno di 15 minuti; dopo un'eliminazione
+definitiva tutte tranne l'ultima). I delta (§6.4) sono facoltativi: questa versione pubblica sempre l'indice
 intero, che i client sanno usare.
 """
 
@@ -14,6 +15,7 @@ import re
 import shutil
 import time
 
+import indice
 import nas
 from appdata import log
 from indice import adesso
@@ -35,8 +37,9 @@ def cartella_area(radice, area):
     return os.path.join(radice, nas.SERVIZIO, area)
 
 
-def pubblica(indici, radice, area):
-    """Pubblica una nuova revisione dell'indice di `area`. Torna il numero di revisione."""
+def pubblica(indici, radice, area, purga=False):
+    """Pubblica una nuova revisione dell'indice di `area`. Torna il numero di revisione. Con `purga` (dopo
+    un'eliminazione definitiva) cancella subito tutte le revisioni di prima, anche quelle recenti."""
     con = indici.con[area]
     ora = adesso()
     with indici.transazione(area):
@@ -58,23 +61,24 @@ def pubblica(indici, radice, area):
     os.remove(locale)
     documenti = con.execute("SELECT count(*) FROM documenti WHERE stato <> 'eliminato'").fetchone()[0]
     nas.scrivi_json(os.path.join(dest_dir, "indice.json"), {
-        "formato": 1, "area": area, "revisione": rev, "schema": 1, "leggibile_da": 1, "file": nome,
+        "formato": 1, "area": area, "revisione": rev, "schema": indice.FORMATO,
+        "leggibile_da": indice.LEGGIBILE_DA, "file": nome,
         "byte": byte, "sha256": sha, "generato": ora, "documenti": documenti, "server_versione": VERSION,
         "delta": []})
-    _pulisci(dest_dir, rev)
+    _pulisci(dest_dir, rev, purga)
     log(f"publish: {area} revision {rev} ({documenti} documents, {byte} bytes)")
     return rev
 
 
-def _pulisci(dest_dir, rev):
+def _pulisci(dest_dir, rev, purga=False):
     adesso_s = time.time()
     for nome in os.listdir(dest_dir):
         m = re.fullmatch(r"indice-(\d{6})\.sqlite", nome)
-        if not m or int(m.group(1)) > rev - TIENI:
+        if not m or int(m.group(1)) >= rev or (not purga and int(m.group(1)) > rev - TIENI):
             continue
         p = os.path.join(dest_dir, nome)
         try:
-            if adesso_s - os.path.getmtime(p) > TIENI_MINUTI * 60:
+            if purga or adesso_s - os.path.getmtime(p) > TIENI_MINUTI * 60:
                 os.remove(p)
         except OSError:
             pass

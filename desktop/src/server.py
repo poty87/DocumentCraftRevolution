@@ -171,11 +171,13 @@ class Motore:
 
     def pubblica_tutto(self, forza=False):
         import nas
-        aree = set(nas.AREE) if forza else set(self.indici.cambiate)
+        purga = self.richieste.purga
+        aree = set(nas.AREE) if forza else set(self.indici.cambiate) | purga
         for area in nas.AREE:
             if area in aree:
-                self._pubblica.pubblica(self.indici, self.radice, area)
+                self._pubblica.pubblica(self.indici, self.radice, area, purga=area in purga)
         self.indici.cambiate.clear()
+        purga.clear()
         self.richieste.chiudi()
         for area in nas.AREE:
             self._pubblica.stato_area(self.indici, self.radice, area,
@@ -261,7 +263,12 @@ class Motore:
         return prima is not None and prima == (st.st_size, st.st_mtime)
 
     def _errore(self, path, persona, e):
-        log(f"server: ERROR on {path}: {e!r}\n{traceback.format_exc()}")
+        # l'errore si accorcia: un UnicodeEncodeError porta con sé tutto il testo del documento (che può essere privato)
+        # e finiva per intero nel registro e in arrivi.messaggio, cioè nell'indice pubblicato
+        breve = repr(e)
+        breve = breve if len(breve) <= 300 else breve[:300] + "…"
+        tb = traceback.format_exc()
+        log(f"server: ERROR on {path}: {breve}\n{tb if len(tb) <= 4000 else tb[-4000:]}")
         try:
             st = os.stat(path)
             self.errori[path] = (st.st_size, st.st_mtime)
@@ -271,7 +278,7 @@ class Motore:
         rel = nas.relativo(self.radice, path)
         with self.indici.transazione(persona) as con:
             con.execute("UPDATE arrivi SET esito = 'errore', messaggio = ?, aggiornato_il = ? WHERE percorso_arrivo = ?"
-                        " AND esito IN ('in_coda', 'errore')", (f"Errore: {e}", self._indice.adesso(), rel))
+                        " AND esito IN ('in_coda', 'errore')", (f"Errore: {str(e)[:200]}", self._indice.adesso(), rel))
 
     def cartelle_da_osservare(self):
         import nas

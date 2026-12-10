@@ -42,6 +42,7 @@ class Estratto:
     anteprima: object = None      # PIL.Image della prima pagina, o None
     avvisi: list = field(default_factory=list)
     motivo: str | None = None     # archivio_compresso | formato_non_supportato: il file non si legge per scelta
+    data_metadati: str | None = None   # 'AAAA-MM-GG' scritta nel file: scatto della foto, creazione del PDF/Office
 
 
 def mime_di(path):
@@ -53,7 +54,17 @@ def _alnum(s):
     return sum(ch.isalnum() for ch in s)
 
 
+SURROGATI = re.compile("[\ud800-\udfff]")
+
+
+def senza_surrogati(s):
+    """Toglie i surrogati spaiati (pypdf ne lascia in qualche PDF): in UTF-8 non si scrivono, e il giornale e l'indice
+    davano UnicodeEncodeError lasciando il file in In arrivo."""
+    return SURROGATI.sub("�", s) if s else s
+
+
 def _pulisci(s):
+    s = senza_surrogati(s)
     s = s.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
     return re.sub(r"[ \t]+\n", "\n", s).strip()
 
@@ -311,7 +322,73 @@ def estrai(path):
     except Exception as ex:  # noqa: BLE001 — file rovinato o protetto da password
         e.avvisi.append(f"{type(ex).__name__}: {ex}")
         log(f"estrazione: {path}: {ex!r}")
+    e.testo = senza_surrogati(e.testo)
+    if not e.motivo:
+        e.data_metadati = data_metadati(path)
     return e
+
+
+def _data_valida(v):
+    """'AAAA-MM-GG' da una data dei metadati, se plausibile: dal 1980 a oggi (i modelli di Word hanno date del 1601 o
+    del 1899, le fotocamere senza orologio il 2000-01-01 o il futuro)."""
+    import datetime as dt
+    if isinstance(v, dt.datetime):
+        v = v.date()
+    if isinstance(v, str):
+        m = re.match(r"\s*(?:D:)?(\d{4})[-:]?(\d{2})[-:]?(\d{2})", v)
+        if not m:
+            return None
+        try:
+            v = dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    if not isinstance(v, dt.date) or not (dt.date(1980, 1, 1) <= v <= dt.date.today()) or (v.month, v.day) == (1, 1) \
+            and v.year in (1980, 2000):
+        return None
+    return v.isoformat()
+
+
+def data_metadati(path):
+    """La data che il file porta con sé (T7): data di scatto (EXIF) di foto e scansioni, data di creazione di PDF,
+    docx, xlsx, odt e doc. Meno sicura di quella letta nel testo (un PDF rifatto, una foto scattata anni dopo): nel nome
+    del file si segna con «(data？)». None se non c'è o non è plausibile."""
+    ext = os.path.splitext(path)[1].lower()
+    try:
+        if ext == ".pdf":
+            import pypdf
+            info = pypdf.PdfReader(path).metadata or {}
+            return _data_valida(str(info.get("/CreationDate") or "")) or _data_valida(str(info.get("/ModDate") or ""))
+        if ext in IMMAGINI or ext in (".heic", ".heif"):
+            from PIL import Image
+            with Image.open(path) as im:
+                ex = im.getexif()
+                sotto = ex.get_ifd(0x8769)
+                return _data_valida(str(sotto.get(36867) or sotto.get(36868) or ex.get(306) or ""))
+        if ext == ".docx":
+            import docx
+            cp = docx.Document(path).core_properties
+            return _data_valida(cp.created) or _data_valida(cp.modified)
+        if ext == ".xlsx":
+            import openpyxl
+            wb = openpyxl.load_workbook(path, read_only=True)
+            try:
+                return _data_valida(wb.properties.created) or _data_valida(wb.properties.modified)
+            finally:
+                wb.close()
+        if ext == ".odt":
+            import zipfile
+            with zipfile.ZipFile(path) as z:
+                meta = z.read("meta.xml").decode("utf-8", "replace")
+            m = re.search(r"<meta:creation-date>([^<]+)<", meta)
+            return _data_valida(m.group(1)) if m else None
+        if ext == ".doc":
+            import olefile
+            with olefile.OleFileIO(path) as ole:
+                md = ole.get_metadata()
+            return _data_valida(md.create_time) or _data_valida(md.last_saved_time)
+    except Exception:  # noqa: BLE001 — metadati rotti: nessuna data, il resto va avanti
+        return None
+    return None
 
 
 def salva_anteprime(img, grande, piccola, lato=1200, lato_mini=300):

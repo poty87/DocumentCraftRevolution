@@ -21,8 +21,41 @@ import nas
 from appdata import log
 from version import VERSION
 
-FORMATO = 1
+FORMATO = 2
 LEGGIBILE_DA = 1
+# le migrazioni degli originali (formato-indice §2.6): MIGRAZIONI[n] porta uno schema da n-1 a n. SQLite non cambia un
+# CHECK con ALTER TABLE: la tabella si ricrea (nuova, copia, rinomina) con i suoi indici.
+MIGRAZIONI = {
+    # 2: arrivi.esito con 'altri_file' (D17), 'riservato' (codici e chiavi fuori dall'indice) ed 'eliminato'
+    # (eliminazione definitiva). Aggiunge valori: leggibile_da resta 1.
+    2: """
+CREATE TABLE arrivi_nuova (
+    id              INTEGER PRIMARY KEY,
+    sha256          TEXT NOT NULL CHECK (length(sha256) = 64),
+    nome_originale  TEXT NOT NULL,
+    byte            INTEGER NOT NULL,
+    mittente        TEXT NOT NULL,
+    origine         TEXT NOT NULL CHECK (origine IN ('telefono','desktop','cartella','cernita')),
+    dispositivo     TEXT NOT NULL DEFAULT '',
+    percorso_arrivo TEXT NOT NULL,
+    arrivato_il     TEXT NOT NULL,
+    esito           TEXT NOT NULL CHECK (esito IN ('in_coda','archiviato','da_confermare','copia_aggiunta',
+                                                   'duplicato','errore','altri_file','riservato','eliminato')),
+    doc_id          INTEGER,
+    doc_area        TEXT,
+    file_id         INTEGER,
+    percorso        TEXT,
+    messaggio       TEXT NOT NULL DEFAULT '',
+    aggiornato_il   TEXT NOT NULL
+);
+INSERT INTO arrivi_nuova SELECT id, sha256, nome_originale, byte, mittente, origine, dispositivo, percorso_arrivo,
+    arrivato_il, esito, doc_id, doc_area, file_id, percorso, messaggio, aggiornato_il FROM arrivi;
+DROP TABLE arrivi;
+ALTER TABLE arrivi_nuova RENAME TO arrivi;
+CREATE INDEX arrivi_sha256 ON arrivi(sha256);
+CREATE INDEX arrivi_recenti ON arrivi(arrivato_il);
+""",
+}
 TABELLE_CON_ID = ("entita", "indizi", "serie", "pratiche", "documenti", "file", "proposte", "arrivi", "operazioni")
 
 
@@ -68,6 +101,7 @@ class Indici:
         con.execute("PRAGMA foreign_keys = ON")
         con.execute("PRAGMA journal_mode = WAL")
         con.execute("PRAGMA synchronous = FULL")
+        con.execute("PRAGMA secure_delete = ON")    # le righe cancellate non restano leggibili nel file
         if nuovo:
             with open(percorso_schema(), encoding="utf-8") as f:
                 con.executescript(f.read())
@@ -79,9 +113,43 @@ class Indici:
             log(f"indice: created {path}")
         else:
             versione = con.execute("PRAGMA user_version").fetchone()[0]
-            if versione != FORMATO:   # le migrazioni (desktop/src/migrazioni) arriveranno con il primo cambio
-                raise RuntimeError(f"{path}: schema {versione}, questo server conosce il {FORMATO}")
+            if versione > FORMATO:
+                raise RuntimeError(f"{path}: schema {versione}, questo server conosce fino al {FORMATO}")
+            while versione < FORMATO:
+                versione = self._migra(con, path, versione + 1)
         return con
+
+    @staticmethod
+    def _migra(con, path, verso):
+        """Porta l'originale allo schema `verso`, in una transazione. La pubblicazione dopo l'avvio è intera."""
+        con.execute("PRAGMA foreign_keys = OFF")
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                for istr in (x.strip() for x in MIGRAZIONI[verso].split(";")):
+                    if istr:
+                        con.execute(istr)
+                con.execute("INSERT OR REPLACE INTO meta (chiave, valore) VALUES ('formato', ?)", (str(verso),))
+                con.execute("INSERT OR REPLACE INTO meta (chiave, valore) VALUES ('leggibile_da', ?)",
+                            (str(LEGGIBILE_DA),))
+                con.execute(f"PRAGMA user_version = {int(verso)}")
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
+            con.execute("COMMIT")
+        finally:
+            con.execute("PRAGMA foreign_keys = ON")
+        log(f"indice: {path} migrated to schema {verso}")
+        return verso
+
+    def dimentica(self, area):
+        """Dopo un'eliminazione definitiva: compatta le FTS (i segmenti vecchi tengono ancora le parole) e svuota il
+        WAL, così il testo cancellato non resta né nell'indice né nel giornale di SQLite."""
+        con = self.con[area]
+        with self.transazione(area):
+            for t in ("fts_scheda", "fts_testo"):
+                con.execute(f"INSERT INTO {t}({t}) VALUES ('optimize')")
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def chiudi(self):
         for con in self.con.values():
@@ -113,6 +181,7 @@ class Indici:
     @contextlib.contextmanager
     def transazione(self, area):
         con = self.con[area]
+        prima = con.total_changes
         con.execute("BEGIN IMMEDIATE")
         try:
             yield con
@@ -120,7 +189,8 @@ class Indici:
             con.execute("ROLLBACK")
             raise
         con.execute("COMMIT")
-        self.cambiate.add(area)
+        if con.total_changes != prima:    # un UPDATE che non tocca righe (arrivi delle altre persone) non ripubblica
+            self.cambiate.add(area)
 
     def uno(self, area, sql, params=()):
         return self.con[area].execute(sql, params).fetchone()

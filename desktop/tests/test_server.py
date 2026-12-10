@@ -61,8 +61,14 @@ def test_un_giro(motore, radice):
     # cartelle annidate: restano annidate in Da confermare, sono una sola pratica, la cartella è nella scheda
     pratiche = motore.indici.tutti("Marco", "SELECT * FROM pratiche")
     assert len(pratiche) == 1 and pratiche[0]["cartella_arrivo"] == "Marco/In arrivo/doc personali"
-    for nome, motivo in (("preventivo-word97.doc", "entita_nuova"), ("preventivo.odt", "entita_nuova"),
-                         ("foto.zip", "archivio_compresso"), ("strano.xyz", "formato_non_supportato")):
+    # D17 (T7): zip e formati che DCR non sa leggere vanno in Altri file, con le loro cartelle, fuori dall'indice
+    for nome, motivo in (("foto.zip", "archivio compresso"), ("strano.xyz", "formato non supportato")):
+        a, d = doc_di(motore, "Marco", nome)
+        assert (a["esito"], a["percorso"], a["messaggio"], d) == (
+            "altri_file", f"Marco/Altri file/doc personali/Casa B/lavori/{nome}", motivo, None)
+        assert esiste(radice, a["percorso"])
+        assert not motore.indici.uno("Marco", "SELECT 1 FROM file WHERE nome_originale = ?", (nome,))
+    for nome, motivo in (("preventivo-word97.doc", "entita_nuova"), ("preventivo.odt", "entita_nuova")):
         a, d = doc_di(motore, "Marco", nome)
         assert a["percorso"] == f"Marco/Da confermare/doc personali/Casa B/lavori/{nome}"
         assert d["pratica_id"] == pratiche[0]["id"]
@@ -96,7 +102,7 @@ def test_richieste(motore, radice):
                                      "json_extract(dati, '$.nome') = 'Casa B'")
     _, bol1 = doc_di(motore, "Marco", "Bolletta_Elettra_2026-01.pdf")
     _, ced = doc_di(motore, "Marco", "Cedolino_2026_11.pdf")
-    _, zipd = doc_di(motore, "Marco", "foto.zip")
+    _, zipd = doc_di(motore, "Marco", "preventivo-word97.doc")
 
     u1 = richiesta(radice, "Marco", [{"azione": "conferma_proposta", "proposta_id": prop["id"], "modifiche": {}}])
     u2 = richiesta(radice, "Giulia", [{"azione": "sposta_area", "doc_id": bol1["id"], "area": "Giulia"}])
@@ -119,13 +125,12 @@ def test_richieste(motore, radice):
     assert a["percorso"] == "Famiglia/Archivio/Casa B/Bollette luce/2026/2026-02-16 Bolletta luce Elettra Energia - " \
                             "Casa B.pdf"
     assert esiste(radice, a["percorso"]) and d["stato"] == "archiviato"
-    # anche i documenti della pratica (cartella «Casa B») si archiviano; la pratica resta registrata, in Famiglia
+    # anche i documenti della pratica (cartella «Casa B») si archiviano (poi u4 li porta in Ricordi: il .doc e la sua
+    # copia .odt sono un documento solo, D8); la pratica resta registrata, in Famiglia
     a, d = doc_di(motore, "Marco", "preventivo.odt")
-    assert a["percorso"].startswith("Famiglia/Archivio/Casa B/") and esiste(radice, a["percorso"])
+    assert d["area"] == "Famiglia" and d["stato"] == "archiviato" and esiste(radice, a["percorso"])
     pr = motore.indici.uno("Famiglia", "SELECT * FROM pratiche WHERE id = ?", (d["pratica_id"],))
     assert pr["cartella_arrivo"] == "Marco/In arrivo/doc personali"
-    a, _ = doc_di(motore, "Marco", "strano.xyz")
-    assert a["percorso"] == "Marco/Da confermare/doc personali/Casa B/lavori/strano.xyz"
 
     # D13: Giulia non può portare nella sua area un documento di Famiglia mandato da Marco
     stato, esiti = esito("Giulia", u2)
@@ -136,10 +141,10 @@ def test_richieste(motore, radice):
     f = motore.indici.uno("Marco", "SELECT percorso FROM file WHERE doc_id = ?", (ced["id"],))
     assert not esiste(radice, f["percorso"]) and esiste(radice, "#recycle/" + f["percorso"])
 
-    # correzione: lo zip ha ora tipo e tema, quindi si archivia
+    # correzione (dopo la conferma di Casa B): tipo, tema e data nuovi; senza serie il file sta nel tema (T7)
     assert esito("Marco", u4)[0] == "applicata"
-    a, d = doc_di(motore, "Marco", "foto.zip")
-    assert a["percorso"] == "Marco/Archivio/Ricordi/Altri documenti/2026-07-01 Foto.zip"
+    a, d = doc_di(motore, "Marco", "preventivo-word97.doc")
+    assert a["percorso"] == "Famiglia/Archivio/Ricordi/2026-07-01 Foto Idraulica Demo.doc"
     assert d["classificato_da"] == "utente" and esiste(radice, a["percorso"])
 
     # le richieste applicate sono in fatte/ (dopo la pubblicazione)
@@ -235,16 +240,20 @@ def test_pratica_riconosciuti_archiviati(motore, radice):
     """Decisione dell'8/12: dentro una cartella arrivata intera i documenti riconosciuti si archiviano come gli
     altri; restano in Da confermare (con la loro struttura di cartelle) solo quelli che le regole non sanno sistemare."""
     metti(radice, "Marco", "scatola/2026/buste/Cedolino_2026_11.pdf", "Cedolino_2026_11.pdf", quando=ORA - 5000)
+    metti(radice, "Marco", "scatola/2026/appunti.txt", contenuto="Cose da ricordare\nMisure 120 x 80\n" * 4,
+          quando=ORA - 5000)
     metti(radice, "Marco", "scatola/2026/vecchi.zip", None, b"PK\x05\x06" + b"\0" * 18, quando=ORA - 5000)
     marca(radice, "Marco", "scatola", "pratica")
-    assert motore.giro() == (2, 0)
+    assert motore.giro() == (3, 0)
     assert not os.path.exists(radice / "Marco" / "In arrivo" / "scatola")   # finita: via anche la marca
     a, d = doc_di(motore, "Marco", "Cedolino_2026_11.pdf")
     assert a["esito"] == "archiviato" and a["percorso"].startswith("Marco/Archivio/Lavoro/Buste paga/2026/")
     assert d["pratica_id"] and d["ordine_pratica"] in (1, 2)
-    a, d2 = doc_di(motore, "Marco", "vecchi.zip")
-    assert a["percorso"] == "Marco/Da confermare/scatola/2026/vecchi.zip"
+    a, d2 = doc_di(motore, "Marco", "appunti.txt")
+    assert a["percorso"] == "Marco/Da confermare/scatola/2026/appunti.txt"
     assert d2["pratica_id"] == d["pratica_id"]
+    a, _ = doc_di(motore, "Marco", "vecchi.zip")      # D17: anche dentro una pratica, in Altri file
+    assert (a["esito"], a["percorso"]) == ("altri_file", "Marco/Altri file/scatola/2026/vecchi.zip")
     assert {d["ordine_pratica"], d2["ordine_pratica"]} == {1, 2}
     cod = motore.indici.uno("Marco", "SELECT valore FROM codici WHERE doc_id = ? AND genere = 'cartella'", (d["id"],))
     assert cod["valore"] == "scatola/2026/buste"

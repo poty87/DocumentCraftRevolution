@@ -1,4 +1,4 @@
--- DocumentCraftRevolution — schema dell'indice di un'area (formato 1).
+-- DocumentCraftRevolution — schema dell'indice di un'area (formato 2).
 -- Contratto tra server, client desktop e app Android: spiegato in docs/formato-indice.md.
 -- Uno stesso file per tutte le aree (l'area comune e una per persona): ogni area ha il suo database con questo schema.
 --
@@ -17,7 +17,7 @@
 -- Chi legge usa sempre colonne con il nome (mai SELECT * nel codice dell'app, tranne l'applicazione dei delta).
 -- Ogni connessione esegue PRAGMA foreign_keys = ON.
 
-PRAGMA user_version = 1;          -- versione dello schema (vedi meta.leggibile_da)
+PRAGMA user_version = 2;          -- versione dello schema (vedi meta.leggibile_da)
 
 -- ------------------------------------------------------------------ meta
 
@@ -25,7 +25,7 @@ CREATE TABLE meta (
     chiave TEXT PRIMARY KEY,
     valore TEXT NOT NULL
 ) WITHOUT ROWID;
--- chiavi: formato ('1', = user_version), leggibile_da ('1': il più vecchio lettore che capisce questo file),
+-- chiavi: formato ('2', = user_version), leggibile_da ('1': il più vecchio lettore che capisce questo file),
 -- area, revisione (intero crescente per area), generato (momento), server_versione (es. '0.4.0'),
 -- ultimo_id (il più alto id assegnato dal server in qualunque tabella e area al momento della pubblicazione),
 -- tipo_file ('indice' o 'delta'), delta_da (solo nei delta: revisione di partenza).
@@ -112,7 +112,7 @@ CREATE TABLE documenti (
     emittente       TEXT,            -- 'Elettra Energia S.p.A.'
     emittente_breve TEXT,            -- come compare nel nome del file: 'Elettra Energia'
     data_documento  TEXT,            -- emissione, 'AAAA-MM-GG'
-    data_incerta    INTEGER NOT NULL DEFAULT 0 CHECK (data_incerta IN (0,1)),  -- 1 = data di arrivo, nome 'AAAA-MM-GG (data?) …' (D12)
+    data_incerta    INTEGER NOT NULL DEFAULT 0 CHECK (data_incerta IN (0,1)),  -- 1 = data non letta nel testo: dai metadati '(data？)', dal file '(data file)', di arrivo '(data？)' (confidenze.data_da, D12)
     periodo_da      TEXT,
     periodo_a       TEXT,
     scadenza        TEXT,
@@ -323,7 +323,9 @@ CREATE TABLE arrivi (
     percorso_arrivo TEXT NOT NULL,
     arrivato_il     TEXT NOT NULL,   -- quando il server l'ha visto completo in In arrivo
     esito           TEXT NOT NULL CHECK (esito IN ('in_coda','archiviato','da_confermare','copia_aggiunta',
-                                                   'duplicato','errore')),
+                                                   'duplicato','errore','altri_file','riservato','eliminato')),
+                     -- formato 2: altri_file = in <persona>/Altri file (D17), riservato = in <persona>/Riservati
+                     -- (codici, chiavi, password: fuori dall'indice), eliminato = documento eliminato per sempre
     doc_id          INTEGER,         -- archiviato, da_confermare, copia_aggiunta, duplicato (= l'originale)
     doc_area        TEXT,   -- in quale indice cercare doc_id
     file_id         INTEGER,         -- il file creato (non per duplicato)

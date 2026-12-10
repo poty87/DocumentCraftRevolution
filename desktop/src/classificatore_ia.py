@@ -466,8 +466,18 @@ class ClassificatoreIA:
             tipo, conf = t_reg, 0.8            # l'IA è solo più vaga ("comunicazione"), non contraddice
         elif punti >= FORTI_REGOLE:
             tipo, conf, conflitto = t_reg, 0.5, True
+        elif not traccia(t_ia, testo, nome_f):
+            # T7: l'IA dice "bolletta luce" ma nel testo non c'è nessuna delle sue parole (lo scontrino di un negozio
+            # che si chiama "…luce"), le regole hanno trovato le parole di un altro tipo: vince quello, e si chiede
+            tipo, conf = t_reg, SOGLIA - 0.05
         else:
             tipo, conf = t_ia, min(sic, 0.75)
+        if tipo is t_ia and t_ia is not None and t_reg is None and not traccia(t_ia, testo, nome_f):
+            # nessuna parola del tipo dell'IA nel testo (spesso un OCR rovinato): la cartella d'origine
+            # («scontrini garanzia») può dire di più; in ogni caso si chiede
+            dalla_cartella = regole.tipo_da_cartella(doc.cartella)
+            if dalla_cartella is not None:
+                tipo, conf = dalla_cartella, min(conf, SOGLIA - 0.05)
         s.confidenze["tipo"] = round(conf, 2)
         s.confidenze["tipo_da"] = ("accordo" if t_reg and t_ia and t_reg.codice == t_ia.codice
                                    else "regole" if tipo is t_reg and tipo else "ia")
